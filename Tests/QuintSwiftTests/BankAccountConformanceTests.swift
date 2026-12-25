@@ -17,7 +17,7 @@ final class BankAccountConformanceTests: XCTestCase {
 
         XCTAssertTrue(report.passed, report.summary)
         XCTAssertEqual(report.tracesReplayed, 1)
-        XCTAssertEqual(report.stepsReplayed, 5)
+        XCTAssertEqual(report.stepsReplayed, 8)
         XCTAssertTrue(report.failures.isEmpty)
     }
 
@@ -27,25 +27,25 @@ final class BankAccountConformanceTests: XCTestCase {
 
         XCTAssertFalse(report.passed)
         XCTAssertEqual(report.tracesReplayed, 1)
-        XCTAssertEqual(report.stepsReplayed, 1)
+        XCTAssertEqual(report.stepsReplayed, 2)
         XCTAssertEqual(report.failures.count, 1)
 
         let failure = try XCTUnwrap(report.failures.first)
         XCTAssertEqual(failure.file, "bank-account-seed-42.itf.json")
         XCTAssertEqual(failure.seed, 42)
-        XCTAssertEqual(failure.stateIndex, 2)
+        XCTAssertEqual(failure.stateIndex, 3)
         XCTAssertEqual(failure.actionTaken, "withdraw")
-        XCTAssertEqual(failure.expected, "BankAccountState(balance: 20, frozen: false)")
-        XCTAssertEqual(failure.actual, "BankAccountState(balance: 19, frozen: false)")
+        XCTAssertEqual(failure.expected, "BankAccountState(balance: 43, frozen: false)")
+        XCTAssertEqual(failure.actual, "BankAccountState(balance: 42, frozen: false)")
         XCTAssertEqual(failure.reproduce, "quint run --mbt --seed 42 BankAccount.qnt")
         XCTAssertEqual(
             report.summary,
             """
-            1 trace(s), 1 step(s) replayed, 1 failure(s)
+            1 trace(s), 2 step(s) replayed, 1 failure(s)
 
-            bank-account-seed-42.itf.json seed 42 state 2 action withdraw
-            - expected: BankAccountState(balance: 20, frozen: false)
-            + actual:   BankAccountState(balance: 19, frozen: false)
+            bank-account-seed-42.itf.json seed 42 state 3 action withdraw
+            - expected: BankAccountState(balance: 43, frozen: false)
+            + actual:   BankAccountState(balance: 42, frozen: false)
             Reproduce this error with `quint run --mbt --seed 42 BankAccount.qnt`
             """
         )

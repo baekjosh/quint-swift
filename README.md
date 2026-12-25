@@ -26,7 +26,10 @@ targets: [
 Given a Quint specification (see [`Examples/BankAccount.qnt`](Examples/BankAccount.qnt)):
 
 ```sh
-quint run --mbt --seed 42 --out-itf bank-account-seed-42.itf.json Examples/BankAccount.qnt
+quint run --mbt --max-samples=3 --max-steps=8 --seed=42 \
+  --invariant=nonNegativeBalance \
+  --out-itf=Tests/QuintSwiftTests/Fixtures/bank-account-seed-42.itf.json \
+  Examples/BankAccount.qnt
 ```
 
 ### 3. Implement `QuintDriver` and replay
@@ -102,11 +105,11 @@ final class BankAccountTests: XCTestCase {
 When the Swift implementation diverges from the Quint trace (for example, deducting an unintended 1-unit fee on `withdraw`, as exercised in [`Tests/QuintSwiftTests/BankAccountConformanceTests.swift`](Tests/QuintSwiftTests/BankAccountConformanceTests.swift)), `report.summary` prints the exact state diff and seed reproduction command:
 
 ```text
-1 trace(s), 1 step(s) replayed, 1 failure(s)
+1 trace(s), 2 step(s) replayed, 1 failure(s)
 
-bank-account-seed-42.itf.json seed 42 state 2 action withdraw
-- expected: BankAccountState(balance: 20, frozen: false)
-+ actual:   BankAccountState(balance: 19, frozen: false)
+bank-account-seed-42.itf.json seed 42 state 3 action withdraw
+- expected: BankAccountState(balance: 43, frozen: false)
++ actual:   BankAccountState(balance: 42, frozen: false)
 Reproduce this error with `quint run --mbt --seed 42 BankAccount.qnt`
 ```
 
