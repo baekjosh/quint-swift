@@ -1,0 +1,6 @@
+{
+  "vars": ["count", "mbt::actionTaken", "mbt::nondetPicks"],
+  "states": [
+    { "count": { "#bigint": "0" }, "mbt::actionTaken": "init", "mbt::nondetPicks": {} }
+  ]
+}

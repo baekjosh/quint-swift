@@ -1,0 +1,72 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "source": "Kit.qnt",
+    "status": "ok",
+    "timestamp": 1730851200000
+  },
+  "params": [],
+  "vars": [
+    "flag",
+    "small",
+    "negative",
+    "minimum",
+    "maximum",
+    "plain",
+    "negativePlain",
+    "name",
+    "items",
+    "pair",
+    "members",
+    "emptySet",
+    "table",
+    "emptyMap",
+    "record",
+    "choice",
+    "nested"
+  ],
+  "states": [
+    {
+      "#meta": { "index": 0 },
+      "flag": true,
+      "small": { "#bigint": "42" },
+      "negative": { "#bigint": "-17" },
+      "minimum": { "#bigint": "-9223372036854775808" },
+      "maximum": { "#bigint": "9223372036854775807" },
+      "plain": 9007199254740991,
+      "negativePlain": -9007199254740991,
+      "name": "sample",
+      "items": [{ "#bigint": "1" }, { "#bigint": "2" }],
+      "pair": { "#tup": [{ "#bigint": "1" }, "one"] },
+      "members": { "#set": ["a", "b"] },
+      "emptySet": { "#set": [] },
+      "table": { "#map": [["a", { "#bigint": "1" }], ["b", { "#bigint": "2" }]] },
+      "emptyMap": { "#map": [] },
+      "record": { "count": { "#bigint": "3" }, "label": "x" },
+      "choice": { "tag": "Active", "value": { "remaining": { "#bigint": "60" }, "issuer": "user" } },
+      "nested": { "tag": "Some", "value": { "tag": "Paused", "value": { "#tup": [] } } }
+    },
+    {
+      "#meta": { "index": 1 },
+      "flag": false,
+      "small": { "#bigint": "0" },
+      "negative": { "#bigint": "-1" },
+      "minimum": { "#bigint": "-9223372036854775808" },
+      "maximum": { "#bigint": "9223372036854775807" },
+      "plain": 0,
+      "negativePlain": -1,
+      "name": "",
+      "items": [],
+      "pair": { "#tup": [] },
+      "members": { "#set": [] },
+      "emptySet": { "#set": [] },
+      "table": { "#map": [] },
+      "emptyMap": { "#map": [] },
+      "record": { "count": { "#bigint": "0" }, "label": "" },
+      "choice": { "tag": "Idle", "value": { "#tup": [] } },
+      "nested": { "tag": "None", "value": { "#tup": [] } }
+    }
+  ],
+  "loop": 1
+}

@@ -1,0 +1,21 @@
+{
+  "#meta": { "format": "ITF", "source": "Counter.qnt", "status": "ok" },
+  "vars": ["count", "mbt::actionTaken", "mbt::nondetPicks"],
+  "states": [
+    {
+      "count": { "#bigint": "0" },
+      "mbt::actionTaken": "init",
+      "mbt::nondetPicks": {}
+    },
+    {
+      "count": { "#bigint": "1" },
+      "mbt::actionTaken": "",
+      "mbt::nondetPicks": {}
+    },
+    {
+      "count": { "#bigint": "2" },
+      "mbt::actionTaken": "Increment",
+      "mbt::nondetPicks": {}
+    }
+  ]
+}

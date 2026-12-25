@@ -1,0 +1,9 @@
+{
+  "vars": ["count", "detail"],
+  "states": [
+    {
+      "count": { "#bigint": "0" },
+      "detail": { "callback": { "#unserializable": "(x) => x + 1" } }
+    }
+  ]
+}

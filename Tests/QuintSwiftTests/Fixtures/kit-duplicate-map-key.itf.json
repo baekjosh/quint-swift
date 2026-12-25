@@ -1,0 +1,8 @@
+{
+  "vars": ["table"],
+  "states": [
+    {
+      "table": { "#map": [[{ "#bigint": "1" }, "a"], [{ "#bigint": "1" }, "b"]] }
+    }
+  ]
+}

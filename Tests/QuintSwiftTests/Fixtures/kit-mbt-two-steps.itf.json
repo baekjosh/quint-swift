@@ -1,0 +1,33 @@
+{
+  "#meta": { "format": "ITF", "source": "Counter.qnt", "status": "ok" },
+  "vars": ["count", "mbt::actionTaken", "mbt::nondetPicks"],
+  "states": [
+    {
+      "#meta": { "index": 0 },
+      "count": { "#bigint": "0" },
+      "mbt::actionTaken": "init",
+      "mbt::nondetPicks": {
+        "amount": { "tag": "None", "value": { "#tup": [] } },
+        "limit": { "tag": "None", "value": { "#tup": [] } }
+      }
+    },
+    {
+      "#meta": { "index": 1 },
+      "count": { "#bigint": "1" },
+      "mbt::actionTaken": "Increment",
+      "mbt::nondetPicks": {
+        "amount": { "tag": "None", "value": { "#tup": [] } },
+        "limit": { "tag": "None", "value": { "#tup": [] } }
+      }
+    },
+    {
+      "#meta": { "index": 2 },
+      "count": { "#bigint": "4" },
+      "mbt::actionTaken": "Add",
+      "mbt::nondetPicks": {
+        "amount": { "tag": "Some", "value": { "#bigint": "3" } },
+        "limit": { "tag": "Some", "value": { "tag": "None", "value": { "#tup": [] } } }
+      }
+    }
+  ]
+}

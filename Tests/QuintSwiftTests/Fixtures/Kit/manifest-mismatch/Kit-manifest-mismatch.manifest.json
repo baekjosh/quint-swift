@@ -1,0 +1,16 @@
+{
+  "module": "Kit",
+  "slice": "manifest-mismatch",
+  "sourceClosureSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "quintVersion": "0.33.0",
+  "seeds": [1],
+  "nTraces": 1,
+  "maxSteps": 1,
+  "files": [
+    {
+      "name": "Kit-manifest-mismatch-seed-1-0.itf.json",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 171
+    }
+  ]
+}

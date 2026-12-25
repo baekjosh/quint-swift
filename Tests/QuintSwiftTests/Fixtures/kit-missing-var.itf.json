@@ -1,0 +1,7 @@
+{
+  "vars": ["count", "phase"],
+  "states": [
+    { "count": { "#bigint": "0" }, "phase": "idle" },
+    { "count": { "#bigint": "1" } }
+  ]
+}

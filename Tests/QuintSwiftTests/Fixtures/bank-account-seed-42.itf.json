@@ -1,0 +1,76 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "source": "BankAccount.qnt",
+    "status": "ok"
+  },
+  "vars": [
+    "balance",
+    "frozen",
+    "mbt::actionTaken",
+    "mbt::nondetPicks"
+  ],
+  "states": [
+    {
+      "#meta": { "index": 0 },
+      "balance": { "#bigint": "0" },
+      "frozen": false,
+      "mbt::actionTaken": "init",
+      "mbt::nondetPicks": {
+        "depositAmount": { "tag": "None", "value": { "#tup": [] } },
+        "withdrawAmount": { "tag": "None", "value": { "#tup": [] } }
+      }
+    },
+    {
+      "#meta": { "index": 1 },
+      "balance": { "#bigint": "50" },
+      "frozen": false,
+      "mbt::actionTaken": "deposit",
+      "mbt::nondetPicks": {
+        "depositAmount": { "tag": "Some", "value": { "#bigint": "50" } },
+        "withdrawAmount": { "tag": "None", "value": { "#tup": [] } }
+      }
+    },
+    {
+      "#meta": { "index": 2 },
+      "balance": { "#bigint": "20" },
+      "frozen": false,
+      "mbt::actionTaken": "withdraw",
+      "mbt::nondetPicks": {
+        "depositAmount": { "tag": "None", "value": { "#tup": [] } },
+        "withdrawAmount": { "tag": "Some", "value": { "#bigint": "30" } }
+      }
+    },
+    {
+      "#meta": { "index": 3 },
+      "balance": { "#bigint": "20" },
+      "frozen": true,
+      "mbt::actionTaken": "freeze",
+      "mbt::nondetPicks": {
+        "depositAmount": { "tag": "None", "value": { "#tup": [] } },
+        "withdrawAmount": { "tag": "None", "value": { "#tup": [] } }
+      }
+    },
+    {
+      "#meta": { "index": 4 },
+      "balance": { "#bigint": "20" },
+      "frozen": false,
+      "mbt::actionTaken": "unfreeze",
+      "mbt::nondetPicks": {
+        "depositAmount": { "tag": "None", "value": { "#tup": [] } },
+        "withdrawAmount": { "tag": "None", "value": { "#tup": [] } }
+      }
+    },
+    {
+      "#meta": { "index": 5 },
+      "balance": { "#bigint": "0" },
+      "frozen": false,
+      "mbt::actionTaken": "withdraw",
+      "mbt::nondetPicks": {
+        "depositAmount": { "tag": "None", "value": { "#tup": [] } },
+        "withdrawAmount": { "tag": "Some", "value": { "#bigint": "20" } }
+      }
+    }
+  ]
+}
