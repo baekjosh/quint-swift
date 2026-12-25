@@ -4,15 +4,13 @@ import XCTest
 
 /// End-to-end conformance test for `Examples/BankAccount.qnt`.
 final class BankAccountConformanceTests: XCTestCase {
-    private var traceURL: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures", isDirectory: true)
-            .appendingPathComponent("bank-account-seed-42.itf.json")
+    private func traceURL() throws -> URL {
+        let fixtures = try XCTUnwrap(Bundle.module.url(forResource: "Fixtures", withExtension: nil))
+        return fixtures.appendingPathComponent("bank-account-seed-42.itf.json")
     }
 
     func testBankAccountConformsToTrace() throws {
-        let fixture = try ITFTraceFixture.load(url: traceURL, seed: 42)
+        let fixture = try ITFTraceFixture.load(url: try traceURL(), seed: 42)
         let report = QuintReplay.run(BankAccountDriver.self, fixtures: [fixture])
 
         XCTAssertTrue(report.passed, report.summary)
@@ -22,7 +20,7 @@ final class BankAccountConformanceTests: XCTestCase {
     }
 
     func testBuggyBankAccountReportsExactDivergenceAndReproduceCommand() throws {
-        let fixture = try ITFTraceFixture.load(url: traceURL, seed: 42)
+        let fixture = try ITFTraceFixture.load(url: try traceURL(), seed: 42)
         let report = QuintReplay.run(BuggyBankAccountDriver.self, fixtures: [fixture])
 
         XCTAssertFalse(report.passed)
@@ -97,7 +95,6 @@ private struct BankAccount {
 
 private struct BankAccountDriver: QuintDriver {
     static let module = "BankAccount"
-    static let slice = "core"
 
     private var account: BankAccount
 
@@ -115,14 +112,16 @@ private struct BankAccountDriver: QuintDriver {
     }
 
     static func projection(of step: QuintStep) throws -> BankAccountState {
-        try decodeBankAccountState(step)
+        try BankAccountState(
+            balance: step.requireInt("balance"),
+            frozen: step.requireBool("frozen")
+        )
     }
 }
 
 /// Identical driver wired to a buggy `BankAccount` that deducts an unintended 1-unit withdrawal fee.
 private struct BuggyBankAccountDriver: QuintDriver {
     static let module = "BankAccount"
-    static let slice = "core"
 
     private var account: BankAccount
 
@@ -140,16 +139,16 @@ private struct BuggyBankAccountDriver: QuintDriver {
     }
 
     static func projection(of step: QuintStep) throws -> BankAccountState {
-        try decodeBankAccountState(step)
+        try BankAccountDriver.projection(of: step)
     }
 }
 
 private func applyStep(_ step: QuintStep, to account: inout BankAccount) throws {
     switch step.actionTaken {
     case "deposit":
-        account.deposit(try requireIntPick("depositAmount", in: step))
+        account.deposit(try step.requireIntPick("depositAmount"))
     case "withdraw":
-        account.withdraw(try requireIntPick("withdrawAmount", in: step))
+        account.withdraw(try step.requireIntPick("withdrawAmount"))
     case "freeze":
         account.freeze()
     case "unfreeze":
@@ -157,24 +156,4 @@ private func applyStep(_ step: QuintStep, to account: inout BankAccount) throws 
     default:
         throw QuintDriverError.unknownAction(step.actionTaken)
     }
-}
-
-private func requireIntPick(_ name: String, in step: QuintStep) throws -> Int64 {
-    guard let pick = step.nondetPicks[name], let value = pick else {
-        throw QuintDriverError.unmappedValue(name, .variant(tag: "None", value: .tuple([])))
-    }
-    guard case .int(let amount) = value else {
-        throw QuintDriverError.unmappedValue(name, value)
-    }
-    return amount
-}
-
-private func decodeBankAccountState(_ step: QuintStep) throws -> BankAccountState {
-    guard case .int(let balance)? = step.state["balance"] else {
-        throw QuintDriverError.unmappedValue("balance", step.state["balance"] ?? .record([:]))
-    }
-    guard case .bool(let frozen)? = step.state["frozen"] else {
-        throw QuintDriverError.unmappedValue("frozen", step.state["frozen"] ?? .record([:]))
-    }
-    return BankAccountState(balance: balance, frozen: frozen)
 }

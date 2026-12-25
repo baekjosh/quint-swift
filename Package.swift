@@ -24,7 +24,7 @@ let package = Package(
         .testTarget(
             name: "QuintSwiftTests",
             dependencies: ["QuintSwift"],
-            exclude: ["Fixtures"]
+            resources: [.copy("Fixtures")]
         ),
     ],
     swiftLanguageModes: [.v6]

@@ -11,6 +11,7 @@ public protocol QuintDriver {
     /// Quint module name (for example, `"BankAccount"` for `BankAccount.qnt`).
     static var module: String { get }
     /// MBT slice or scenario name used when organizing manifest-backed trace fixtures.
+    /// Defaults to `"default"`.
     static var slice: String { get }
     /// Whether the driver can replay steps without `mbt::actionTaken` (witness traces) by
     /// inferring the event from the state diff. Defaults to `false`.
@@ -23,15 +24,37 @@ public protocol QuintDriver {
 }
 
 extension QuintDriver {
+    public static var slice: String { "default" }
     public static var supportsStateDiffInference: Bool { false }
 }
 
 /// Closed refusal vocabulary for drivers and the replay loop.
-public enum QuintDriverError: Error, Equatable, Sendable {
+public enum QuintDriverError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
     /// `mbt::actionTaken` names an action the driver does not map.
     case unknownAction(String)
     /// The step at this state index has no action name and the driver cannot infer one.
     case anonymousAction(Int)
+    /// A required model state variable is absent from the step.
+    case missingVariable(String)
+    /// A required nondeterministic pick is absent or `None` for the step.
+    case missingPick(String)
     /// A state variable (or nondet pick) holds a value the driver cannot map.
     case unmappedValue(String, ITFValue)
+
+    public var description: String {
+        switch self {
+        case .unknownAction(let name):
+            return "unknown action \"\(name)\""
+        case .anonymousAction(let stateIndex):
+            return "anonymous action at state \(stateIndex) (driver does not enable state-diff inference)"
+        case .missingVariable(let name):
+            return "missing state variable \"\(name)\""
+        case .missingPick(let name):
+            return "missing nondet pick \"\(name)\""
+        case .unmappedValue(let name, let value):
+            return "unmapped value for \"\(name)\": \(value)"
+        }
+    }
+
+    public var errorDescription: String? { description }
 }

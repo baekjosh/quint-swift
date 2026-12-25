@@ -19,7 +19,8 @@ public enum QuintReplay {
         var seenFiles: Set<String> = []
 
         for fixture in fixtures {
-            if !fixture.file.isEmpty, !seenFiles.insert(fixture.file).inserted {
+            let isNamedFile = !fixture.file.isEmpty && fixture.file != ITFTraceFixture.inMemoryFileLabel
+            if isNamedFile, !seenFiles.insert(fixture.file).inserted {
                 failures.append(
                     QuintReplayFailure(
                         file: fixture.file,
@@ -55,7 +56,7 @@ public enum QuintReplay {
             }
         }
 
-        if tracesReplayed == 0 {
+        if tracesReplayed == 0, failures.isEmpty {
             failures.append(
                 QuintReplayFailure(
                     file: "",
@@ -150,9 +151,13 @@ public enum QuintReplay {
     }
 }
 
+/// Summary of one `QuintReplay.run(_:fixtures:reproduceCommand:)` execution.
 public struct QuintReplayReport: Equatable, Sendable {
+    /// Number of traces whose initial state was decoded and passed to the driver.
     public let tracesReplayed: Int
+    /// Total number of post-initial transitions applied and verified across all traces.
     public let stepsReplayed: Int
+    /// First failure encountered per failing trace (or a single anti-vacuity failure).
     public let failures: [QuintReplayFailure]
 
     public init(tracesReplayed: Int, stepsReplayed: Int, failures: [QuintReplayFailure]) {
@@ -165,20 +170,29 @@ public struct QuintReplayReport: Equatable, Sendable {
     /// transition, and nothing failed.
     public var passed: Bool { tracesReplayed > 0 && stepsReplayed >= tracesReplayed && failures.isEmpty }
 
-    /// Human-readable report suitable for test failure diagnostics.
+    /// Human-readable report suitable for XCTest and Swift Testing failure diagnostics.
     public var summary: String {
         let header = "\(tracesReplayed) trace(s), \(stepsReplayed) step(s) replayed, \(failures.count) failure(s)"
         return ([header] + failures.map(\.description)).joined(separator: "\n\n")
     }
 }
 
+/// One trace-replay failure with its exact state index, action name, projection diff, and
+/// reproduction command.
 public struct QuintReplayFailure: Equatable, Sendable, CustomStringConvertible {
+    /// Fixture file name or label (empty when zero traces were supplied).
     public let file: String
+    /// RNG seed associated with the failing fixture, if known.
     public let seed: UInt64?
+    /// Zero-based state index at which replay stopped.
     public let stateIndex: Int
+    /// Value of `mbt::actionTaken` at `stateIndex` (empty if anonymous).
     public let actionTaken: String
+    /// Expected model projection or invariant description.
     public let expected: String
+    /// Actual driver projection or refusal error description.
     public let actual: String
+    /// Command that reproduces the failing trace.
     public let reproduce: String
 
     public init(

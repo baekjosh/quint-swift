@@ -1,5 +1,10 @@
 # quint-swift
 
+![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)
+![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Linux-blue)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)
+![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey)
+
 Zero-dependency Swift 6 library for decoding Apalache [ADR-015](https://apalache-mc.org/docs/adr/015adr-trace.html) Informal Trace Format (ITF) traces and running [Quint](https://github.com/informalsystems/quint) `--mbt` model-based conformance tests across macOS, iOS, tvOS, watchOS, visionOS, and Linux.
 
 ## Quick Start
@@ -46,7 +51,6 @@ struct BankAccountState: Equatable {
 
 struct BankAccountDriver: QuintDriver {
     static let module = "BankAccount"
-    static let slice = "core"
 
     private var account: BankAccount
 
@@ -58,15 +62,9 @@ struct BankAccountDriver: QuintDriver {
     mutating func apply(_ step: QuintStep) throws {
         switch step.actionTaken {
         case "deposit":
-            guard case .int(let amount)? = step.nondetPicks["depositAmount"] ?? nil else {
-                throw QuintDriverError.unmappedValue("depositAmount", .variant(tag: "None", value: .tuple([])))
-            }
-            account.deposit(amount)
+            account.deposit(try step.requireIntPick("depositAmount"))
         case "withdraw":
-            guard case .int(let amount)? = step.nondetPicks["withdrawAmount"] ?? nil else {
-                throw QuintDriverError.unmappedValue("withdrawAmount", .variant(tag: "None", value: .tuple([])))
-            }
-            account.withdraw(amount)
+            account.withdraw(try step.requireIntPick("withdrawAmount"))
         case "freeze":
             account.freeze()
         case "unfreeze":
@@ -81,13 +79,10 @@ struct BankAccountDriver: QuintDriver {
     }
 
     static func projection(of step: QuintStep) throws -> BankAccountState {
-        guard case .int(let balance)? = step.state["balance"] else {
-            throw QuintDriverError.unmappedValue("balance", step.state["balance"] ?? .record([:]))
-        }
-        guard case .bool(let frozen)? = step.state["frozen"] else {
-            throw QuintDriverError.unmappedValue("frozen", step.state["frozen"] ?? .record([:]))
-        }
-        return BankAccountState(balance: balance, frozen: frozen)
+        try BankAccountState(
+            balance: step.requireInt("balance"),
+            frozen: step.requireBool("frozen")
+        )
     }
 }
 
@@ -97,6 +92,19 @@ final class BankAccountTests: XCTestCase {
         let report = QuintReplay.run(BankAccountDriver.self, fixtures: [fixture])
         XCTAssertTrue(report.passed, report.summary)
     }
+}
+```
+
+With Swift Testing:
+
+```swift
+import QuintSwift
+import Testing
+
+@Test func bankAccountConforms() throws {
+    let fixture = try ITFTraceFixture.load(url: traceURL, seed: 42)
+    let report = QuintReplay.run(BankAccountDriver.self, fixtures: [fixture])
+    #expect(report.passed, "\(report.summary)")
 }
 ```
 
@@ -123,9 +131,25 @@ let report = QuintReplay.run(BankAccountDriver.self, fixtures: fixtures) { modul
 
 ## Loading Fixtures
 
+- **Direct decode:** `ITFTrace.decode(from:)` and `ITFValue.decode(from:)` use a direct UTF-8 parser with no exception-driven `Codable` probing (`Decodable` via `JSONDecoder` is also supported).
 - **Single file:** `ITFTraceFixture.load(url:seed:)` reads one `.itf.json` file directly.
-- **In-memory:** `ITFTraceFixture.load(data:file:seed:)` decodes raw JSON `Data`.
-- **SHA-256 manifest suite:** `ITFTraceFixture.load(module:slice:root:exportRoot:)` reads `<root>/<exportRoot>/<module>/<slice>/<module>-<slice>.manifest.json` (default `exportRoot: "Traces"`), verifies manifest identity, filename structure (`<module>-<slice>-seed-<s>-<seq>.itf.json`), non-emptiness, and exact lowercase SHA-256 digest of every trace file before decoding.
+- **In-memory:** `ITFTraceFixture.load(data:file:seed:)` decodes raw JSON `Data` (multiple fixtures with the default `"<memory>"` label do not collide).
+- **SHA-256 manifest suite:** `ITFTraceFixture.load(for:root:exportRoot:)` or `ITFTraceFixture.load(module:slice:root:exportRoot:)` reads `<root>/<exportRoot>/<module>/<slice>/<module>-<slice>.manifest.json` (default `exportRoot: "Traces"`), validates path components, manifest identity, filename structure (`<module>-<slice>-seed-<s>-<seq>.itf.json` with ASCII digits), non-emptiness, and SHA-256 digest (case-insensitive 64-character hex) of every trace file before decoding.
+
+Manifest schema (extra provenance keys are allowed and ignored):
+
+```json
+{
+  "module": "BankAccount",
+  "slice": "core",
+  "files": [
+    {
+      "name": "BankAccount-core-seed-42-0.itf.json",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
+```
 
 SHA-256 verification uses `CryptoKit` on Apple platforms and a built-in pure-Swift FIPS 180-4 implementation on Linux so the package stays dependency-free everywhere.
 
@@ -135,29 +159,34 @@ SHA-256 verification uses `CryptoKit` on Apple platforms and a built-in pure-Swi
 
 | Input or condition | Refusal error / behavior |
 | --- | --- |
-| Plain JSON number fractional or outside `[-(2^53 - 1), 2^53 - 1]` | `ITFDecodingError.nonBigintNumber(_)` |
+| Plain JSON number fractional or outside `[-(2^53 - 1), 2^53 - 1]` (including `1e400`) | `ITFDecodingError.nonBigintNumber(_)` |
 | `{"#bigint": "..."}` outside `Int64.min...Int64.max` | `ITFDecodingError.integerOutOfRange(_)` |
-| `{"#bigint": "..."}` not matching `[-][0-9]+` | `ITFDecodingError.malformed(_)` |
+| `{"#bigint": ...}` non-string or not matching `[-][0-9]+` | `ITFDecodingError.malformed(_)` |
 | `{"#unserializable": ...}` anywhere in trace | `ITFDecodingError.unserializable` |
-| Duplicate key in `{"#map": [...]}` | `ITFDecodingError.duplicateMapKey(_)` |
-| `null`, unknown `#` form, extra keys on `#` object, non-pair `#map` entry | `ITFDecodingError.malformed(_)` |
+| Duplicate key in `{"#map": [...]}` (`O(n)` `Set` check) | `ITFDecodingError.duplicateMapKey(_)` |
+| `null`, unknown `#` form, wrong `#tup`/`#set`/`#map` container, non-pair `#map` entry | `ITFDecodingError.malformed(_)` |
+| Top-level `#meta` arbitrary JSON (`null`, floats, nested objects) | Decoded as `ITFMetaValue`; per-state `#meta` dropped |
+| Out-of-bounds `loop` index (`loop < 0` or `loop >= states.count`) | `ITFDecodingError.malformed(_)` |
 | Any state missing any variable declared in top-level `vars` | `ITFDecodingError.missingVariable(_, stateIndex:)` |
+| `mbt::nondetPicks` `None` with non-unit payload (`value != {"#tup": []}`) | `ITFDecodingError.malformed(_)` |
 | `mbt::nondetPicks` encoding: `None` vs `Some(None)` vs absent | Three-way `[String: ITFValue?]` (`nil` absent, `.some(nil)` for `None`, `.some(v)` for `Some(v)`) |
 | Anonymous step (`mbt::actionTaken` empty/absent) without opt-in `supportsStateDiffInference` | `QuintDriverError.anonymousAction(_)` |
-| Duplicate fixture filenames in one `QuintReplay.run` | Failure in `QuintReplayReport.failures` |
-| Zero fixtures, empty trace, or trace with zero transitions (`states.count < 2`) | `QuintReplayReport.passed == false` (anti-vacuity) |
-| Manifest wrong `module`/`slice`, empty `files`, invalid filename, or SHA-256 mismatch | `ITFFixtureError` (`manifestIdentityMismatch`, `noTraces`, `unexpectedFileName`, `hashMismatch`) |
+| Duplicate named fixture filenames in one `QuintReplay.run` | Failure in `QuintReplayReport.failures` |
+| Zero fixtures, empty trace, or trace with zero transitions (`states.count < 2`) | `QuintReplayReport.passed == false` (anti-vacuity; 1 root-cause failure on invalid single trace) |
+| Manifest invalid `module`/`slice` path component, wrong identity, empty `files`, invalid filename/seed, or SHA-256 mismatch | `ITFFixtureError` (`invalidPathComponent`, `manifestIdentityMismatch`, `noTraces`, `unexpectedFileName`, `hashMismatch`) |
 
 ## Explicit Boundaries
 
 - **`Int64` `#bigint` ceiling:** `#bigint` strings are decoded into Swift `Int64` (`-9223372036854775808` through `9223372036854775807`). Larger arbitrary-precision integers fail closed with `ITFDecodingError.integerOutOfRange` rather than truncating.
 - **2-key `{tag, value}` variant rule:** Per ADR-015, any JSON object with exactly two keys `"tag"` (string) and `"value"` (any ITF value) decodes as `ITFValue.variant(tag:value:)`. A Quint record containing only those exact two fields with a string `tag` is indistinguishable on the wire and decodes as `.variant`.
-- **Linear `#map` storage:** `ITFValue.map([ITFMapEntry])` stores ordered `[key, value]` entries to support arbitrary structured `ITFValue` keys without requiring `Hashable`. Duplicate-key rejection during decoding performs linear equality checks (`O(n^2)` in map size), which is intended for bounded model-checking traces rather than huge maps.
+- **Ordered `#map` representation:** `ITFValue.map([ITFMapEntry])` preserves wire order for arbitrary `Hashable` `ITFValue` keys while enforcing `O(n)` duplicate-key rejection at decode time.
+- **Synchronous `QuintDriver`:** `QuintDriver.apply(_:)` is synchronous (`mutating func apply(_:) throws`). Systems with asynchronous boundaries should drive a synchronous core or bridge actor/async work deterministically inside the driver.
 
 ## Development
 
 ```sh
-swift test
+swift test -Xswiftc -warnings-as-errors
+swift build -c release
 ```
 
 ## License

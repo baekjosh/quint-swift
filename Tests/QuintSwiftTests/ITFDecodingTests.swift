@@ -3,18 +3,19 @@ import XCTest
 @testable import QuintSwift
 
 /// Verifies Apalache ADR-015 ITF decoding, SHA-256 manifest loading, and `QuintReplay` invariants.
-/// Fixtures are read from the repository working tree via `#filePath`.
 final class ITFDecodingTests: XCTestCase {
-    private static let fixtureExportRoot = "Tests/QuintSwiftTests/Fixtures"
 
     // MARK: - Decoding
 
     func testDecodesEveryADR015Form() throws {
         let trace = try decodeFixture("kit-adr015-example.itf.json")
+        let viaJSONDecoder = try decodeFixtureViaJSONDecoder("kit-adr015-example.itf.json")
+        XCTAssertEqual(trace, viaJSONDecoder)
 
         XCTAssertEqual(trace.meta?["format"], .string("ITF"))
         XCTAssertEqual(trace.meta?["source"], .string("Kit.qnt"))
         XCTAssertEqual(trace.meta?["timestamp"], .int(1_730_851_200_000))
+        XCTAssertEqual(trace.params, [])
         XCTAssertEqual(trace.loop, 1)
         XCTAssertEqual(trace.states.count, 2)
         XCTAssertEqual(trace.vars.count, 17)
@@ -61,17 +62,85 @@ final class ITFDecodingTests: XCTestCase {
         XCTAssertEqual(second["nested"], .variant(tag: "None", value: .tuple([])))
     }
 
+    func testArbitraryMetaParamsAndLoopValidation() throws {
+        let json = ##"""
+        {
+          "#meta": {
+            "format": "ITF",
+            "score": 0.42,
+            "note": null,
+            "nested": { "#custom": [true, null, 3.14, "ok\n\uD83D\uDE80"] }
+          },
+          "params": ["MAX_BALANCE", "FEE"],
+          "vars": ["count"],
+          "states": [
+            { "#meta": { "index": 0, "weight": 0.5, "extra": null }, "count": { "#bigint": "0" } },
+            { "#meta": { "index": 1 }, "count": { "#bigint": "1" } }
+          ],
+          "loop": 0
+        }
+        """##
+        let data = Data(json.utf8)
+        let fast = try ITFTrace.decode(from: data)
+        let codable = try JSONDecoder().decode(ITFTrace.self, from: data)
+        XCTAssertEqual(fast, codable)
+
+        XCTAssertEqual(fast.params, ["MAX_BALANCE", "FEE"])
+        XCTAssertEqual(fast.loop, 0)
+        XCTAssertEqual(fast.meta?["score"], .double(0.42))
+        XCTAssertEqual(fast.meta?["note"], .null)
+        XCTAssertEqual(
+            fast.meta?["nested"]?["#custom"],
+            .array([.bool(true), .null, .double(3.14), .string("ok\n🚀")])
+        )
+
+        // Loop bounds checks: negative, >= states.count, and loop on empty states all refuse.
+        for badTrace in [
+            ##"{"vars":["x"],"states":[{"x":1}],"loop":-1}"##,
+            ##"{"vars":["x"],"states":[{"x":1}],"loop":1}"##,
+            ##"{"vars":["x"],"states":[],"loop":0}"##,
+        ] {
+            let badData = Data(badTrace.utf8)
+            XCTAssertThrowsError(try ITFTrace.decode(from: badData)) { error in
+                guard case .malformed(_)? = error as? ITFDecodingError else {
+                    return XCTFail("expected malformed for \(badTrace), got \(error)")
+                }
+            }
+            XCTAssertThrowsError(try JSONDecoder().decode(ITFTrace.self, from: badData)) { error in
+                guard case .malformed(_)? = error as? ITFDecodingError else {
+                    return XCTFail("expected malformed via JSONDecoder for \(badTrace), got \(error)")
+                }
+            }
+        }
+    }
+
     func testRefusesNonIntegerOrOutOfRangePlainNumber() throws {
         XCTAssertEqual(
             try decodeValues("[9007199254740991, -9007199254740991, 0, 7]"),
             [.int(9_007_199_254_740_991), .int(-9_007_199_254_740_991), .int(0), .int(7)]
         )
-        for literal in ["9007199254740992", "-9007199254740992", "1.5", "1e300", "18446744073709551616"] {
-            XCTAssertThrowsError(try decodeValues("[\(literal)]"), "plain number \(literal)") { error in
+        for literal in [
+            "9007199254740992",
+            "-9007199254740992",
+            "1.5",
+            "1e300",
+            "1e400",
+            "18446744073709551616",
+        ] {
+            XCTAssertThrowsError(try ITFValue.decode(from: Data(literal.utf8)), "fast plain number \(literal)") { error in
                 guard case .nonBigintNumber(_)? = error as? ITFDecodingError else {
-                    return XCTFail("plain number \(literal) must throw nonBigintNumber, got \(error)")
+                    return XCTFail("fast plain number \(literal) must throw nonBigintNumber, got \(error)")
                 }
             }
+            XCTAssertThrowsError(try decodeValues("[\(literal)]"), "codable plain number \(literal)") { error in
+                guard case .nonBigintNumber(_)? = error as? ITFDecodingError else {
+                    return XCTFail("codable plain number \(literal) must throw nonBigintNumber, got \(error)")
+                }
+            }
+        }
+        // Direct parser also catches fractional zero like `1.0`.
+        XCTAssertThrowsError(try ITFValue.decode(from: Data("1.0".utf8))) { error in
+            XCTAssertEqual(error as? ITFDecodingError, .nonBigintNumber("1.0"))
         }
         XCTAssertThrowsError(try decodeFixture("kit-plain-number-out-of-range.itf.json")) { error in
             guard case .nonBigintNumber(_)? = error as? ITFDecodingError else {
@@ -92,31 +161,64 @@ final class ITFDecodingTests: XCTestCase {
             .integerOutOfRange("9223372036854775808")
         )
         assertDecodingError(
+            try ITFValue.decode(from: Data(##"{"#bigint":"-9223372036854775809"}"##.utf8)),
+            .integerOutOfRange("-9223372036854775809")
+        )
+        assertDecodingError(
             try decodeValues(##"[{"#bigint":"-9223372036854775809"}]"##),
             .integerOutOfRange("-9223372036854775809")
         )
     }
 
-    func testRefusesMalformedForms() {
-        for json in [
-            "[null]",
-            ##"[{"#unknown":1}]"##,
-            ##"[{"#bigint":"1","extra":2}]"##,
-            ##"[{"#bigint":"+5"}]"##,
-            ##"[{"#bigint":""}]"##,
-            ##"[{"#bigint":"12a"}]"##,
-            ##"[{"#map":[["onlyKey"]]}]"##,
-        ] {
-            XCTAssertThrowsError(try decodeValues(json), "expected malformed for \(json)") { error in
+    func testRefusesMalformedFormsAsClosedITFDecodingError() {
+        let cases = [
+            "null",
+            ##"{"#unknown":1}"##,
+            ##"{"#bigint":"1","extra":2}"##,
+            ##"{"#bigint":"+5"}"##,
+            ##"{"#bigint":""}"##,
+            ##"{"#bigint":"12a"}"##,
+            ##"{"#bigint":42}"##,
+            ##"{"#bigint":null}"##,
+            ##"{"#tup":"nope"}"##,
+            ##"{"#set":1}"##,
+            ##"{"#map":{}}"##,
+            ##"{"#map":[123]}"##,
+            ##"{"#map":[["onlyKey"]]}"##,
+        ]
+        for json in cases {
+            XCTAssertThrowsError(try ITFValue.decode(from: Data(json.utf8)), "fast malformed \(json)") { error in
                 guard case .malformed(_)? = error as? ITFDecodingError else {
-                    return XCTFail("expected malformed for \(json), got \(error)")
+                    return XCTFail("fast expected ITFDecodingError.malformed for \(json), got \(error)")
+                }
+            }
+            XCTAssertThrowsError(try decodeValues("[\(json)]"), "codable malformed \(json)") { error in
+                guard case .malformed(_)? = error as? ITFDecodingError else {
+                    return XCTFail("codable expected ITFDecodingError.malformed for \(json), got \(error)")
+                }
+            }
+        }
+
+        // Direct parser rejects trailing garbage, unpaired surrogates, and excessive nesting.
+        for badSyntax in [
+            "true false",
+            "\"\\uD800\"",
+            String(repeating: "[", count: 300) + String(repeating: "]", count: 300),
+        ] {
+            XCTAssertThrowsError(try ITFValue.decode(from: Data(badSyntax.utf8))) { error in
+                guard case .malformed(_)? = error as? ITFDecodingError else {
+                    return XCTFail("expected malformed for \(badSyntax), got \(error)")
                 }
             }
         }
     }
 
-    func testDuplicateMapKeyThrows() throws {
+    func testDuplicateMapKeyThrowsAndHandlesLargeMapsInLinearTime() throws {
         assertDecodingError(try decodeFixture("kit-duplicate-map-key.itf.json"), .duplicateMapKey(.int(1)))
+        assertDecodingError(
+            try decodeFixtureViaJSONDecoder("kit-duplicate-map-key.itf.json"),
+            .duplicateMapKey(.int(1))
+        )
         assertDecodingError(
             try decodeValues(##"[{"#map":[[{"k":"a"},1],[{"k":"a"},2]]}]"##),
             .duplicateMapKey(.record(["k": .string("a")]))
@@ -130,6 +232,20 @@ final class ITFDecodingTests: XCTestCase {
                 ]),
             ]
         )
+
+        // 1,000 structured keys verify Hashable + O(n) Set-based dedup.
+        let pairs = (0..<1_000).map { i in
+            ##"[{"id":{"#bigint":"\##(i)"}},{"#bigint":"\##(i)"}]"##
+        }
+        let uniqueMapJSON = ##"{"#map":["## + pairs.joined(separator: ",") + "]}"
+        let decoded = try ITFValue.decode(from: Data(uniqueMapJSON.utf8))
+        XCTAssertEqual(decoded.mapValue?.count, 1_000)
+
+        let duplicateAtEndJSON = ##"{"#map":["## + (pairs + [pairs[0]]).joined(separator: ",") + "]}"
+        assertDecodingError(
+            try ITFValue.decode(from: Data(duplicateAtEndJSON.utf8)),
+            .duplicateMapKey(.record(["id": .int(0)]))
+        )
     }
 
     func testMissingVariableThrows() throws {
@@ -137,13 +253,61 @@ final class ITFDecodingTests: XCTestCase {
             try decodeFixture("kit-missing-var.itf.json"),
             .missingVariable("phase", stateIndex: 1)
         )
+        assertDecodingError(
+            try decodeFixtureViaJSONDecoder("kit-missing-var.itf.json"),
+            .missingVariable("phase", stateIndex: 1)
+        )
     }
 
     func testUnserializableThrows() throws {
         assertDecodingError(try decodeFixture("kit-unserializable.itf.json"), .unserializable)
+        assertDecodingError(try decodeFixtureViaJSONDecoder("kit-unserializable.itf.json"), .unserializable)
     }
 
-    func testStepExposesActionTakenAndNondetPicks() throws {
+    func testValueAccessorsHashableAndErrorDescriptions() throws {
+        let record: ITFValue = .record([
+            "flag": .bool(true),
+            "count": .int(7),
+            "label": .string("ok"),
+            "items": .list([.int(1)]),
+            "pair": .tuple([.int(1), .string("a")]),
+            "members": .set([.string("x")]),
+            "table": .map([ITFMapEntry(key: .string("k"), value: .int(2))]),
+            "choice": .variant(tag: "Some", value: .int(9)),
+        ])
+
+        XCTAssertEqual(record["flag"]?.boolValue, true)
+        XCTAssertEqual(record["count"]?.intValue, 7)
+        XCTAssertEqual(record["label"]?.stringValue, "ok")
+        XCTAssertEqual(record["items"]?.listValue, [.int(1)])
+        XCTAssertEqual(record["pair"]?.tupleValue, [.int(1), .string("a")])
+        XCTAssertEqual(record["members"]?.setValue, [.string("x")])
+        XCTAssertEqual(record["table"]?.mapValue, [ITFMapEntry(key: .string("k"), value: .int(2))])
+        XCTAssertEqual(record.recordValue?.count, 8)
+        XCTAssertEqual(record["choice"]?.variantValue?.tag, "Some")
+        XCTAssertEqual(record["choice"]?.variantValue?.value, .int(9))
+        XCTAssertNil(record["missing"])
+        XCTAssertNil(ITFValue.int(1)["key"])
+
+        // Hashable conformance works in Sets and Dictionaries.
+        let valueSet: Set<ITFValue> = [record, record, .int(7)]
+        XCTAssertEqual(valueSet.count, 2)
+
+        // Human-readable CustomStringConvertible & LocalizedError on all error enums.
+        let decodingErr = ITFDecodingError.missingVariable("phase", stateIndex: 1)
+        XCTAssertEqual(decodingErr.errorDescription, decodingErr.description)
+        XCTAssertTrue(decodingErr.description.contains("phase"))
+
+        let fixtureErr = ITFFixtureError.invalidPathComponent(label: "module", value: "../bad")
+        XCTAssertEqual(fixtureErr.errorDescription, fixtureErr.description)
+        XCTAssertTrue(fixtureErr.description.contains("module"))
+
+        let driverErr = QuintDriverError.missingPick("depositAmount")
+        XCTAssertEqual(driverErr.errorDescription, driverErr.description)
+        XCTAssertTrue(driverErr.description.contains("depositAmount"))
+    }
+
+    func testStepExposesActionTakenNondetPicksAndTypedHelpers() throws {
         let steps = try decodeFixture("kit-mbt-two-steps.itf.json").steps()
 
         XCTAssertEqual(steps.map(\.index), [0, 1, 2])
@@ -160,6 +324,42 @@ final class ITFDecodingTests: XCTestCase {
         XCTAssertEqual(steps[2].nondetPicks["limit"], pickedSomeNone)
         XCTAssertFalse(steps[2].nondetPicks.keys.contains("absent"))
 
+        // Typed state & pick helpers.
+        XCTAssertEqual(try steps[2].requireInt("count"), 4)
+        XCTAssertEqual(try steps[2].requireIntPick("amount"), 3)
+        XCTAssertNil(try steps[1].optionalPick("amount"))
+        XCTAssertEqual(try steps[2].optionalPick("amount"), .int(3))
+
+        XCTAssertThrowsError(try steps[2].requireInt("missingVar")) { error in
+            XCTAssertEqual(error as? QuintDriverError, .missingVariable("missingVar"))
+        }
+        XCTAssertThrowsError(try steps[2].requireBool("count")) { error in
+            XCTAssertEqual(error as? QuintDriverError, .unmappedValue("count", .int(4)))
+        }
+        XCTAssertThrowsError(try steps[1].requirePick("amount")) { error in
+            XCTAssertEqual(error as? QuintDriverError, .missingPick("amount"))
+        }
+        XCTAssertThrowsError(try steps[2].optionalPick("absent")) { error in
+            XCTAssertEqual(error as? QuintDriverError, .missingPick("absent"))
+        }
+        XCTAssertThrowsError(try steps[2].requireStringPick("amount")) { error in
+            XCTAssertEqual(error as? QuintDriverError, .unmappedValue("amount", .int(3)))
+        }
+
+        // Non-unit `None` payload is rejected as malformed.
+        let badNoneState: [String: ITFValue] = [
+            "count": .int(0),
+            "mbt::actionTaken": .string("Add"),
+            "mbt::nondetPicks": .record([
+                "amount": .variant(tag: "None", value: .int(1)),
+            ]),
+        ]
+        XCTAssertThrowsError(try QuintStep(index: 0, itfState: badNoneState)) { error in
+            guard case .malformed(_)? = error as? ITFDecodingError else {
+                return XCTFail("expected malformed for non-unit None pick, got \(error)")
+            }
+        }
+
         // Witness traces carry no mbt keys: anonymous steps with no picks.
         let witness = try decodeFixture("kit-adr015-example.itf.json").steps()
         XCTAssertEqual(witness.map(\.actionTaken), ["", ""])
@@ -167,18 +367,17 @@ final class ITFDecodingTests: XCTestCase {
         XCTAssertEqual(witness.first?.state["small"], .int(42))
     }
 
-    func testLargeTraceDecodesWithinTwoSeconds() throws {
+    func testLargeTraceDecodesFast() throws {
         let (data, stateCount) = Self.syntheticTrace(byteLimit: 524_288)
         XCTAssertGreaterThan(data.count, 512 * 1_024 - 1_024)
         XCTAssertLessThanOrEqual(data.count, 524_288)
 
-        var decoded: ITFTrace?
-        let elapsed = try ContinuousClock().measure {
-            decoded = try JSONDecoder().decode(ITFTrace.self, from: data)
+        var fastDecoded: ITFTrace?
+        let fastElapsed = try ContinuousClock().measure {
+            fastDecoded = try ITFTrace.decode(from: data)
         }
-        let trace = try XCTUnwrap(decoded)
-
-        XCTAssertLessThan(elapsed, .seconds(2), "512 KiB trace took \(elapsed)")
+        let trace = try XCTUnwrap(fastDecoded)
+        XCTAssertLessThan(fastElapsed, .seconds(2), "512 KiB fast decode took \(fastElapsed)")
         XCTAssertEqual(trace.states.count, stateCount)
         XCTAssertEqual(trace.states.last?["count"], .int(Int64(stateCount - 1)))
         XCTAssertEqual(
@@ -187,10 +386,18 @@ final class ITFDecodingTests: XCTestCase {
         )
     }
 
+    func testFastParserMatchesJSONDecoderOnSyntheticTrace() throws {
+        let (data, stateCount) = Self.syntheticTrace(byteLimit: 65_536)
+        let fast = try ITFTrace.decode(from: data)
+        let codable = try JSONDecoder().decode(ITFTrace.self, from: data)
+        XCTAssertEqual(fast.states.count, stateCount)
+        XCTAssertEqual(fast, codable)
+    }
+
     // MARK: - Single-file & In-memory Loaders
 
     func testSingleFileAndInMemoryLoaders() throws {
-        let url = fixturesDirectory.appendingPathComponent("kit-mbt-two-steps.itf.json")
+        let url = try fixturesDirectory().appendingPathComponent("kit-mbt-two-steps.itf.json")
         let fromURLDefaultSeed = try ITFTraceFixture.load(url: url)
         XCTAssertEqual(fromURLDefaultSeed.file, "kit-mbt-two-steps.itf.json")
         XCTAssertNil(fromURLDefaultSeed.seed)
@@ -202,19 +409,17 @@ final class ITFDecodingTests: XCTestCase {
         XCTAssertEqual(fromURLWithSeed.trace, fromURLDefaultSeed.trace)
 
         let rawData = try Data(contentsOf: url)
-        let fromDataDefaults = try ITFTraceFixture.load(data: rawData)
-        XCTAssertEqual(fromDataDefaults.file, "<memory>")
-        XCTAssertNil(fromDataDefaults.seed)
-        XCTAssertEqual(fromDataDefaults.trace, fromURLDefaultSeed.trace)
+        let firstInMemory = try ITFTraceFixture.load(data: rawData)
+        let secondInMemory = try ITFTraceFixture.load(data: rawData, seed: 12)
+        XCTAssertEqual(firstInMemory.file, ITFTraceFixture.inMemoryFileLabel)
+        XCTAssertNil(firstInMemory.seed)
+        XCTAssertEqual(firstInMemory.trace, fromURLDefaultSeed.trace)
 
-        let fromDataNamed = try ITFTraceFixture.load(data: rawData, file: "inline.itf.json", seed: 12)
-        XCTAssertEqual(fromDataNamed.file, "inline.itf.json")
-        XCTAssertEqual(fromDataNamed.seed, 12)
-
-        let report = QuintReplay.run(CounterDriver.self, fixtures: [fromDataNamed])
-        XCTAssertTrue(report.passed, report.summary)
-        XCTAssertEqual(report.tracesReplayed, 1)
-        XCTAssertEqual(report.stepsReplayed, 2)
+        // Multiple `<memory>` fixtures must not collide as duplicate file names.
+        let multiMemoryReport = QuintReplay.run(CounterDriver.self, fixtures: [firstInMemory, secondInMemory])
+        XCTAssertTrue(multiMemoryReport.passed, multiMemoryReport.summary)
+        XCTAssertEqual(multiMemoryReport.tracesReplayed, 2)
+        XCTAssertEqual(multiMemoryReport.stepsReplayed, 4)
 
         let invalidData = Data(##"{"vars":["count"],"states":[{"count":{"#bigint":"9223372036854775808"}}]}"##.utf8)
         assertDecodingError(
@@ -225,25 +430,36 @@ final class ITFDecodingTests: XCTestCase {
 
     // MARK: - Replay
 
-    func testReplayFailsOnZeroTraces() throws {
-        let report = QuintReplay.run(CounterDriver.self, fixtures: [])
-        XCTAssertFalse(report.passed)
-        XCTAssertEqual(report.tracesReplayed, 0)
-        XCTAssertEqual(report.stepsReplayed, 0)
-        XCTAssertEqual(report.failures.count, 1)
-        XCTAssertEqual(report.failures.first?.reproduce, "quint run --mbt Counter.qnt")
+    func testReplayFailsOnZeroTracesAndEmitsSingleFailureForEmptyTrace() throws {
+        let emptyListReport = QuintReplay.run(CounterDriver.self, fixtures: [])
+        XCTAssertFalse(emptyListReport.passed)
+        XCTAssertEqual(emptyListReport.tracesReplayed, 0)
+        XCTAssertEqual(emptyListReport.stepsReplayed, 0)
+        XCTAssertEqual(emptyListReport.failures.count, 1)
+        XCTAssertEqual(emptyListReport.failures.first?.reproduce, "quint run --mbt Counter.qnt")
+
+        // A single empty trace must produce 1 failure (not 2).
+        let emptyTrace = try ITFTrace(vars: ["count"], states: [])
+        let emptyTraceReport = QuintReplay.run(
+            CounterDriver.self,
+            fixtures: [ITFTraceFixture(file: "empty.itf.json", seed: 5, trace: emptyTrace)]
+        )
+        XCTAssertFalse(emptyTraceReport.passed)
+        XCTAssertEqual(emptyTraceReport.tracesReplayed, 0)
+        XCTAssertEqual(emptyTraceReport.failures.count, 1)
+        XCTAssertEqual(emptyTraceReport.failures.first?.actual, "empty trace")
 
         // A fixture directory whose manifest lists zero files refuses to load.
         let root = try makeTemporaryRoot()
         try writeManifest(root: root, module: "Counter", slice: "counter", files: [])
         XCTAssertThrowsError(
-            try ITFTraceFixture.load(module: "Counter", slice: "counter", root: root)
+            try ITFTraceFixture.load(for: CounterDriver.self, root: root)
         ) { error in
             XCTAssertEqual(error as? ITFFixtureError, .noTraces(manifest: "Counter-counter.manifest.json"))
         }
     }
 
-    func testReplayRefusesDuplicateFixturesAndZeroTransitionTraces() throws {
+    func testReplayRefusesDuplicateNamedFixturesAndZeroTransitionTraces() throws {
         let trace = try decodeFixture("kit-mbt-two-steps.itf.json")
         let duplicate = ITFTraceFixture(file: "Counter-counter-seed-7-0.itf.json", seed: 7, trace: trace)
 
@@ -350,13 +566,14 @@ final class ITFDecodingTests: XCTestCase {
         XCTAssertEqual(unseededReport.failures.first?.reproduce, "quint run --mbt Counter.qnt")
     }
 
-    func testManifestHashMismatchIdentityAndFileNameRefusal() throws {
+    func testManifestValidationPathSafetySeedFormatAndCaseInsensitiveSHA256() throws {
+        let fixturesDir = try fixturesDirectory()
         XCTAssertThrowsError(
             try ITFTraceFixture.load(
                 module: "Kit",
                 slice: "manifest-mismatch",
-                root: repositoryRoot,
-                exportRoot: Self.fixtureExportRoot
+                root: fixturesDir.deletingLastPathComponent(),
+                exportRoot: fixturesDir.lastPathComponent
             )
         ) { error in
             XCTAssertEqual(
@@ -365,20 +582,33 @@ final class ITFDecodingTests: XCTestCase {
             )
         }
 
-        // A manifest recorded over the exact bytes loads and replays; editing a byte afterwards refuses.
+        // Invalid module/slice path components fail closed before touching the filesystem.
         let root = try makeTemporaryRoot()
+        for bad in ["", ".", "..", "a/b", "a\\b", "../escape", "bad\0name"] {
+            XCTAssertThrowsError(
+                try ITFTraceFixture.load(module: bad, slice: "ok", root: root)
+            ) { error in
+                XCTAssertEqual(error as? ITFFixtureError, .invalidPathComponent(label: "module", value: bad))
+            }
+            XCTAssertThrowsError(
+                try ITFTraceFixture.load(module: "ok", slice: bad, root: root)
+            ) { error in
+                XCTAssertEqual(error as? ITFFixtureError, .invalidPathComponent(label: "slice", value: bad))
+            }
+        }
+
+        // A manifest recorded over the exact bytes (including uppercase hex) loads and replays.
         let name = "Counter-counter-seed-3-0.itf.json"
-        let bytes = try Data(contentsOf: fixturesDirectory.appendingPathComponent("kit-mbt-two-steps.itf.json"))
+        let bytes = try Data(contentsOf: fixturesDir.appendingPathComponent("kit-mbt-two-steps.itf.json"))
         let traceURL = sliceDirectory(root: root, module: "Counter", slice: "counter").appendingPathComponent(name)
         try FileManager.default.createDirectory(
             at: traceURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
         try bytes.write(to: traceURL)
-        try writeManifest(root: root, module: "Counter", slice: "counter", files: [(name, bytes)])
+        try writeManifest(root: root, module: "Counter", slice: "counter", files: [(name, bytes)], uppercaseHash: true)
 
-        // Default `exportRoot` is `"Traces"`.
-        let fixtures = try ITFTraceFixture.load(module: "Counter", slice: "counter", root: root)
+        let fixtures = try ITFTraceFixture.load(for: CounterDriver.self, root: root)
         XCTAssertEqual(fixtures.map(\.file), [name])
         XCTAssertEqual(fixtures.map(\.seed), [3])
         XCTAssertEqual(fixtures.first?.trace.states.count, 3)
@@ -388,9 +618,24 @@ final class ITFDecodingTests: XCTestCase {
         // Mutating a single byte refuses with hashMismatch.
         try (bytes + Data(" ".utf8)).write(to: traceURL)
         XCTAssertThrowsError(
-            try ITFTraceFixture.load(module: "Counter", slice: "counter", root: root)
+            try ITFTraceFixture.load(for: CounterDriver.self, root: root)
         ) { error in
             XCTAssertEqual(error as? ITFFixtureError, .hashMismatch(file: name))
+        }
+
+        // Signed/non-digit seeds (`+1`) refuse with unexpectedFileName.
+        for badName in [
+            "../escape.itf.json",
+            "Counter-counter-seed-+1-0.itf.json",
+            "Counter-counter-seed-1-+0.itf.json",
+            "Counter-counter-seed- 1-0.itf.json",
+        ] {
+            try writeManifest(root: root, module: "Counter", slice: "counter", files: [(badName, bytes)])
+            XCTAssertThrowsError(
+                try ITFTraceFixture.load(for: CounterDriver.self, root: root)
+            ) { error in
+                XCTAssertEqual(error as? ITFFixtureError, .unexpectedFileName(badName))
+            }
         }
 
         // Wrong module/slice inside manifest refuses with manifestIdentityMismatch.
@@ -410,38 +655,27 @@ final class ITFDecodingTests: XCTestCase {
                 .manifestIdentityMismatch(expected: "Counter/counter", actual: "Other/counter")
             )
         }
+    }
 
-        // Unexpected filename (including traversal attempts) refuses with unexpectedFileName.
-        try writeManifest(
-            root: root,
-            module: "Counter",
-            slice: "counter",
-            files: [("../escape.itf.json", bytes)]
-        )
-        XCTAssertThrowsError(
-            try ITFTraceFixture.load(module: "Counter", slice: "counter", root: root)
-        ) { error in
-            XCTAssertEqual(error as? ITFFixtureError, .unexpectedFileName("../escape.itf.json"))
-        }
+    func testDefaultDriverSlice() {
+        XCTAssertEqual(DefaultSliceDriver.slice, "default")
     }
 }
 
 // MARK: - Support
 
 extension ITFDecodingTests {
-    private var repositoryRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // QuintSwiftTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // repo root
-    }
-
-    private var fixturesDirectory: URL {
-        repositoryRoot.appendingPathComponent(Self.fixtureExportRoot, isDirectory: true)
+    private func fixturesDirectory() throws -> URL {
+        try XCTUnwrap(Bundle.module.url(forResource: "Fixtures", withExtension: nil))
     }
 
     private func decodeFixture(_ name: String) throws -> ITFTrace {
-        let data = try Data(contentsOf: fixturesDirectory.appendingPathComponent(name))
+        let data = try Data(contentsOf: try fixturesDirectory().appendingPathComponent(name))
+        return try ITFTrace.decode(from: data)
+    }
+
+    private func decodeFixtureViaJSONDecoder(_ name: String) throws -> ITFTrace {
+        let data = try Data(contentsOf: try fixturesDirectory().appendingPathComponent(name))
         return try JSONDecoder().decode(ITFTrace.self, from: data)
     }
 
@@ -483,14 +717,16 @@ extension ITFDecodingTests {
         slice: String,
         directoryModule: String? = nil,
         directorySlice: String? = nil,
-        files: [(name: String, bytes: Data)]
+        files: [(name: String, bytes: Data)],
+        uppercaseHash: Bool = false
     ) throws {
         let targetModule = directoryModule ?? module
         let targetSlice = directorySlice ?? slice
         let entries: [[String: Any]] = files.map { file in
-            [
+            let digest = SHA256Digest.hex(of: file.bytes)
+            return [
                 "name": file.name,
-                "sha256": SHA256Digest.hex(of: file.bytes),
+                "sha256": uppercaseHash ? digest.uppercased() : digest,
                 "bytes": file.bytes.count,
             ]
         }
@@ -551,13 +787,7 @@ private struct CounterDriver: QuintDriver {
         case "Increment":
             count += 1
         case "Add":
-            guard let pick = step.nondetPicks["amount"], let value = pick else {
-                throw QuintDriverError.unmappedValue("amount", .variant(tag: "None", value: .tuple([])))
-            }
-            guard case .int(let amount) = value else {
-                throw QuintDriverError.unmappedValue("amount", value)
-            }
-            count += amount
+            count += try step.requireIntPick("amount")
         default:
             throw QuintDriverError.unknownAction(step.actionTaken)
         }
@@ -566,10 +796,7 @@ private struct CounterDriver: QuintDriver {
     func projection() -> Int64 { count }
 
     static func projection(of step: QuintStep) throws -> Int64 {
-        guard case .int(let count)? = step.state["count"] else {
-            throw QuintDriverError.unmappedValue("count", step.state["count"] ?? .record([:]))
-        }
-        return count
+        try step.requireInt("count")
     }
 }
 
@@ -604,4 +831,12 @@ private struct InferringCounterDriver: QuintDriver {
     static func projection(of step: QuintStep) throws -> Int64 {
         try CounterDriver.projection(of: step)
     }
+}
+
+private struct DefaultSliceDriver: QuintDriver {
+    static let module = "Minimal"
+    init(initial: QuintStep) throws {}
+    mutating func apply(_ step: QuintStep) throws {}
+    func projection() -> Int { 0 }
+    static func projection(of step: QuintStep) throws -> Int { 0 }
 }
